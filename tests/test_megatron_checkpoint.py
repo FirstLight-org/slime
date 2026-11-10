@@ -37,10 +37,11 @@ def test_optimizer_step_returns_scalar_norm_and_skips_invalid_gradients(norm_typ
         decoder_seq_length=None,
         calculate_per_token_loss=False,
     )
-    updates, samples = [], []
+    updates, samples, events = [], [], []
 
     def step():
         updates.append(True)
+        events.append("step")
         return True, norm, 0
 
     optimizer = types.SimpleNamespace(
@@ -71,14 +72,18 @@ def test_optimizer_step_returns_scalar_norm_and_skips_invalid_gradients(norm_typ
         None,
         [types.SimpleNamespace(zero_grad_buffer=lambda: None)],
         optimizer,
-        types.SimpleNamespace(step=lambda *, increment: samples.append(increment)),
+        types.SimpleNamespace(step=lambda *, increment: (samples.append(increment), events.append("scheduler"))),
         1,
         16,
+        before_optimizer_step=lambda optimizer, model: events.append("before"),
+        after_optimizer_step=lambda optimizer, model, grad_norm: events.append(("after", float(grad_norm))),
     )
     assert losses == {"loss": 1.0} and isinstance(grad_norm, float)
     assert grad_norm == value if finite else math.isnan(grad_norm)
     assert updates == ([True] if finite else [])
     assert samples == ([16] if finite else [])
+    # The hooks bracket a successful optimizer step; a skipped step only runs the first.
+    assert events == (["before", "step", ("after", value), "scheduler"] if finite else ["before"])
 
 
 def load_module(name, filename):

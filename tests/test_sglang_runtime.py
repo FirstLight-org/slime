@@ -150,7 +150,10 @@ def test_runtime_entrypoint_constructs_server_args_in_serving_process(monkeypatc
     engine.launch_server_process = Mock(return_value=process)
     utils = ModuleType("sglang.srt.utils")
     utils.kill_itself_when_parent_died = Mock()
-    for module in (server_args, engine, utils):
+    custom_init = ModuleType("custom_sglang_init")
+    # The function runs before ServerArgs are constructed, so they see its changes.
+    custom_init.init = lambda server_args: server_args.update(port=server_args["port"] + 1)
+    for module in (server_args, engine, utils, custom_init):
         monkeypatch.setitem(sys.modules, module.__name__, module)
     monkeypatch.setattr(runtime.os, "getppid", lambda: 123 if parent_alive else 456)
     monkeypatch.setattr(
@@ -161,6 +164,7 @@ def test_runtime_entrypoint_constructs_server_args_in_serving_process(monkeypatc
                 {
                     "server_args": {"host": "[::1]", "port": 15000, "encoder_only": encoder_only},
                     "parent_pid": 123,
+                    "custom_init_path": "custom_sglang_init.init",
                 }
             )
         ),
@@ -183,7 +187,7 @@ def test_runtime_entrypoint_constructs_server_args_in_serving_process(monkeypatc
         assert parent_pid == 123
         engine.launch_server_process.assert_not_called()
     assert args.host == "::1"
-    assert args.port == 15000
+    assert args.port == 15001
 
 
 if __name__ == "__main__":

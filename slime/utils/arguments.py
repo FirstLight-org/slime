@@ -137,6 +137,12 @@ def get_slime_extra_args_provider(add_custom_arguments=None):
                 help="Extra environment variables for training process, e.g. PyTorch memory management ones.",
             )
             parser.add_argument(
+                "--rollout-env-vars",
+                type=json.loads,
+                default="{}",
+                help="Extra environment variables for the SGLang engine processes that slime launches.",
+            )
+            parser.add_argument(
                 "--force-fp8-ue8m0-scale",
                 action="store_true",
                 default=False,
@@ -1157,6 +1163,12 @@ def get_slime_extra_args_provider(add_custom_arguments=None):
                 action="store_true",
                 default=False,
                 help="Whether to calculate the mismatch metrics.",
+            )
+            parser.add_argument(
+                "--force-recompute-log-probs",
+                action="store_true",
+                default=False,
+                help="Always run an independent actor log-probability forward before training.",
             )
             parser.add_argument(
                 "--reset-optimizer-states",

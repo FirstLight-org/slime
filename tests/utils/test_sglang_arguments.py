@@ -15,6 +15,13 @@ def test_sglang_python_executable_is_a_launcher_option():
     assert parser.parse_args(["--sglang-python-executable", executable]).sglang_python_executable == executable
 
 
+def test_custom_sglang_init_path_is_a_launcher_option():
+    parser = ArgumentParser()
+    add_sglang_arguments(parser)
+    assert parser.parse_args([]).custom_sglang_init_path is None
+    assert parser.parse_args(["--custom-sglang-init-path", "pkg.init"]).custom_sglang_init_path == "pkg.init"
+
+
 def test_validate_args_canonicalizes_moe_data_parallel_size():
     args = Namespace(
         sglang_data_parallel_size=8,

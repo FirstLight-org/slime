@@ -550,6 +550,7 @@ def test_models_starting_concurrently_use_disjoint_ports(monkeypatch, first_mode
         deployment, "_start_router", lambda args, **kwargs: ("127.0.0.1", 3456 + int(kwargs["force_new"]))
     )
     args = Namespace(
+        rollout_env_vars={"ROLLOUT_TEST_VAR": "1", "SGLANG_MEMORY_SAVER_CUDA_GRAPH": "false"},
         rollout_external=False,
         rollout_num_gpus=8,
         rollout_num_gpus_per_engine=1,
@@ -568,6 +569,11 @@ def test_models_starting_concurrently_use_disjoint_ports(monkeypatch, first_mode
 
     assert list(servers) == ["actor", "ref"]
     assert len(engines) == 8
+    # --rollout-env-vars reaches every engine and overrides slime's defaults.
+    for call in actor.options.call_args_list:
+        env_vars = call.kwargs["runtime_env"]["env_vars"]
+        assert env_vars["ROLLOUT_TEST_VAR"] == "1"
+        assert env_vars["SGLANG_MEMORY_SAVER_CUDA_GRAPH"] == "false"
     assert len(init_handles) == 8 - (first_model == "epd") - (second_model == "epd")
     reserved = set()
     for engine in engines:
@@ -700,7 +706,7 @@ def test_isolated_server_launch_waits_for_node_zero_before_registering(monkeypat
     monkeypatch.setattr(sglang_engine, "ServerArgs", Mock(side_effect=AssertionError("wrong Python environment")))
     args = {"model_path": "/checkpoint", "api_key": "secret"}
     engine._init_normal(args)
-    launch.assert_called_once_with(executable, args)
+    launch.assert_called_once_with(executable, args, None)
     if node_rank == 0:
         assert health.call_args.kwargs["base_url"] == "http://[::1]:15000"
         assert health.call_args.kwargs["api_key"] == "secret"
@@ -710,6 +716,43 @@ def test_isolated_server_launch_waits_for_node_zero_before_registering(monkeypat
     else:
         health.assert_not_called()
     engine._register_to_router.assert_called_once_with(args)
+
+
+_custom_init_calls = []
+
+
+def _record_custom_init(server_args):
+    _custom_init_calls.append(dict(server_args))
+    server_args["seen_by_custom_init"] = True
+
+
+@pytest.mark.parametrize("executable", [None, "/serve-python.sh"])
+def test_custom_sglang_init_runs_where_server_args_are_constructed(monkeypatch, executable):
+    from slime.backends.sglang_utils import sglang_engine
+
+    path = f"{__name__}._record_custom_init"
+    engine = sglang_engine.SGLangEngine(
+        Namespace(sglang_python_executable=executable, custom_sglang_init_path=path), rank=0
+    )
+    engine.node_rank = 1
+    engine.server_host = "127.0.0.1"
+    engine.server_port = 15000
+    engine._register_to_router = Mock()
+    launch_subprocess = Mock()
+    monkeypatch.setattr(sglang_engine, "launch_server_subprocess", launch_subprocess)
+    monkeypatch.setattr(sglang_engine, "launch_server_process", Mock())
+    monkeypatch.setattr(sglang_engine, "sglang_model_config_overrides", lambda path, overrides: overrides)
+    monkeypatch.setattr(sglang_engine, "ServerArgs", lambda **kwargs: kwargs)
+    _custom_init_calls.clear()
+    args = {"model_path": "/checkpoint"}
+    engine._init_normal(args)
+    if executable:
+        # The serving process constructs ServerArgs, so it runs the function.
+        assert _custom_init_calls == []
+        launch_subprocess.assert_called_once_with(executable, args, path)
+    else:
+        assert _custom_init_calls == [{"model_path": "/checkpoint", "json_model_override_args": "{}"}]
+        assert sglang_engine.launch_server_process.call_args.args[0]["seen_by_custom_init"]
 
 
 if __name__ == "__main__":

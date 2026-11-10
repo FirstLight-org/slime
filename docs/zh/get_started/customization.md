@@ -28,6 +28,7 @@ slime 通过函数路径参数提供了广泛的自定义能力。这些参数�
 | [`--custom-megatron-init-path`](#megatron-hooks) | Megatron 设置后的自定义初始化。 |
 | [`--custom-megatron-before-log-prob-hook-path`](#megatron-hooks) | log probability 计算前的自定义逻辑。 |
 | [`--custom-megatron-before-train-step-hook-path`](#megatron-hooks) | 每个训练步骤前的自定义逻辑。 |
+| [`--custom-sglang-init-path`](#sglang-初始化---custom-sglang-init-path) | 每个 SGLang server 启动前的自定义初始化。 |
 
 ## 通过 customization 接口实现 agentic workflow
 
@@ -467,6 +468,17 @@ def custom_hook(args, rollout_id, step_id, model, optimizer, opt_param_scheduler
 ```
 
 **用途**: 每个训练步骤前的自定义逻辑。
+
+---
+
+### SGLang 初始化 (`--custom-sglang-init-path`)
+
+**函数签名**:
+```python
+def custom_init(server_args: dict) -> None
+```
+
+**用途**: 在每个启动 SGLang server 的进程中调用，调用时机在由 `server_args` 构造 `ServerArgs` 之前。可用于注册 SGLang 解析参数时会查询的扩展，例如自定义模型。使用 `--sglang-python-executable` 时，该函数在 serving 环境中运行，必须能在该环境中导入。外部引擎不会调用该函数。
 
 ---
 

@@ -175,6 +175,16 @@ def get_slime_extra_args_provider(add_custom_arguments=None):
                 ),
             )
             parser.add_argument(
+                "--update-weight-use-session",
+                action="store_true",
+                default=False,
+                help=(
+                    "Wrap each weight sync of the nccl transport in SGLang's begin_weight_update / "
+                    "end_weight_update session and set the engines' weight version after the session "
+                    "has closed. Required by SGLang builds that refuse weight loads outside a session."
+                ),
+            )
+            parser.add_argument(
                 "--release-train",
                 action="store_true",
                 default=False,

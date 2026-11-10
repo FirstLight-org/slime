@@ -14,8 +14,13 @@ def create_weight_updater(
     *,
     model_name: str,
     quantization_config: dict[str, Any] | None,
+    weight_source=None,
 ):
-    """Select and construct the weight updater for the configured transport."""
+    """Select and construct the weight updater for the configured transport.
+
+    ``weight_source``, an object whose ``iter_full()`` yields ``(name, tensor)`` pairs of full
+    tensors on every rank, replaces the Megatron-to-HF conversion. Full NCCL sync only.
+    """
     update_weight_mode = args.update_weight_mode
     update_weight_transport = args.update_weight_transport
 
@@ -45,12 +50,18 @@ def create_weight_updater(
 
         update_weight_cls = UpdateWeightFromDistributed
 
+    kwargs = {}
+    if weight_source is not None:
+        if update_weight_mode != "full" or update_weight_transport != "nccl":
+            raise ValueError("weight_source requires --update-weight-mode=full and --update-weight-transport=nccl")
+        kwargs["weight_source"] = weight_source
     updater = update_weight_cls(
         args,
         model,
         weights_getter,
         model_name=model_name,
         quantization_config=quantization_config,
+        **kwargs,
     )
     updater.weight_version = getattr(args, "update_weight_start_version", 0)
     return updater

@@ -373,10 +373,30 @@ class SGLangEngine(RayActor):
     def get_weight_version(self):
         if self.node_rank != 0:
             return
-        url = f"http://{self.server_host}:{self.server_port}/get_weight_version"
-        response = requests.get(url, timeout=self.args.rollout_health_check_timeout)
+        base_url = f"http://{self.server_host}:{self.server_port}"
+        response = requests.get(f"{base_url}/get_weight_version", timeout=self.args.rollout_health_check_timeout)
+        if response.status_code == 404:
+            # SGLang without the slime patch reports the version in /model_info only.
+            response = requests.get(f"{base_url}/model_info", timeout=self.args.rollout_health_check_timeout)
         response.raise_for_status()
         return response.json()["weight_version"]
+
+    def begin_weight_update(self):
+        """Open a weight-update session for the tensor or distributed loads that follow."""
+        return self._make_request("begin_weight_update")
+
+    def end_weight_update(self):
+        """Close the weight-update session; the engine finalizes the loaded weights."""
+        return self._make_request("end_weight_update")
+
+    def update_weight_version(self, new_version: str):
+        """Set the served weight version without aborting requests."""
+        return self._make_request(
+            "update_weight_version", {"new_version": str(new_version), "abort_all_requests": False}
+        )
+
+    def get_weights_by_name(self, name: str, truncate_size: int = 100):
+        return self._make_request("get_weights_by_name", {"name": name, "truncate_size": truncate_size})
 
     def release_memory_occupation(self):
         self.flush_cache()

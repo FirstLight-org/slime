@@ -16,7 +16,13 @@ from tqdm import tqdm
 from slime.utils import accelerator
 from slime.utils.distributed_utils import get_gloo_group, init_process_group
 from slime.utils.http_utils import _wrap_ipv6
-from slime.utils.weight_sync import should_flush_cache
+from slime.utils.weight_sync import (
+    begin_weight_update_session,
+    end_weight_update_session,
+    iter_source_chunks,
+    rank0_then_share,
+    should_flush_cache,
+)
 
 from ..megatron_to_hf import convert_to_hf
 from ..sglang import FlattenedTensorBucket
@@ -38,14 +44,20 @@ class UpdateWeightFromDistributed:
         *,
         model_name: str,
         quantization_config: dict[str, int | str | list[str]] | None,
+        weight_source=None,
     ) -> None:
         """
         Initialize. Groups created in connect_rollout_engines.
+
+        ``weight_source.iter_full()`` yields ``(name, tensor)`` pairs of full tensors on every rank;
+        rank 0 broadcasts them as they are instead of the converted Megatron weights.
         """
         self.args = args
         self.model = model
         self.model_name = model_name
         self.quantization_config = quantization_config
+        self.weight_source = weight_source
+        self.use_session = getattr(args, "update_weight_use_session", False)
         self.weight_version = 0
         self._model_update_groups = None
         self.update_weight_metrics: dict[str, float] = {}
@@ -110,7 +122,9 @@ class UpdateWeightFromDistributed:
             self.args.flush_cache_interval, self.weight_version, getattr(self.args, "update_weight_start_version", 0)
         )
 
-        if dist.get_rank() == 0:
+        quantized = self.quantization_config and self.quantization_config["quant_method"] in ["compressed-tensors"]
+
+        def begin():
             ray.get(
                 [
                     engine.pause_generation.remote(mode="abort" if flush_cache else "in_place")
@@ -120,28 +134,48 @@ class UpdateWeightFromDistributed:
             if flush_cache:
                 ray.get([engine.flush_cache.remote() for engine in self.rollout_engines])
 
-            # int4/fp4 pre_process
-            if self.quantization_config and self.quantization_config["quant_method"] in ["compressed-tensors"]:
+            if self.use_session:
+                # The session restores and re-packs quantized weights itself.
+                begin_weight_update_session(self.rollout_engines)
+            elif quantized:
+                # int4/fp4 pre_process
                 post_process_weights(
                     restore_weights_before_load=True,
                     post_process_quantization=False,
                     rollout_engines=self.rollout_engines,
                 )
-        dist.barrier(group=get_gloo_group())
+
+        rank0_then_share(begin, get_gloo_group())
 
         pbar = tqdm(desc=f"[{self._group_name}] Update weights", total=0) if self._is_pp_src_rank else None
-        self._send_weights(pbar)
+        if self.weight_source is None:
+            self._send_weights(pbar)
+        else:
+            self._send_source_weights(pbar)
 
-        if dist.get_rank() == 0:
-            # int4/fp4 post_process
-            if self.quantization_config and self.quantization_config["quant_method"] in ["compressed-tensors"]:
+        def finish():
+            if self.use_session:
+                end_weight_update_session(self.rollout_engines, self.weight_version)
+            elif quantized:
+                # int4/fp4 post_process
                 post_process_weights(
                     restore_weights_before_load=False,
                     post_process_quantization=True,
                     rollout_engines=self.rollout_engines,
                 )
             ray.get([engine.continue_generation.remote() for engine in self.rollout_engines])
-        dist.barrier(group=get_gloo_group())
+
+        rank0_then_share(finish, get_gloo_group())
+
+    def _send_source_weights(self, pbar: tqdm | None) -> None:
+        """Every rank iterates the weight source; rank 0 broadcasts each bucket to the engines."""
+        for named_tensors in iter_source_chunks(self.weight_source, self.args.update_weight_buffer_size):
+            rank0_then_share(
+                lambda named_tensors=named_tensors: self._update_bucket_weights_from_distributed(
+                    named_tensors, pbar=pbar
+                ),
+                get_gloo_group(),
+            )
 
     def _send_weights(self, pbar: tqdm | None) -> None:
         """
@@ -263,15 +297,17 @@ class UpdateWeightFromDistributed:
         refs = update_weights_from_distributed(
             self._group_name,
             self._model_update_groups,
-            self.weight_version,
+            None if self.use_session else self.weight_version,
             self.rollout_engines,
             converted_named_tensors,
             load_format=load_format,
         )
 
-        ray.get(refs)
-        converted_named_tensors.clear()
-        ray.get(self.rollout_engine_lock.release.remote())
+        try:
+            ray.get(refs)
+            converted_named_tensors.clear()
+        finally:
+            ray.get(self.rollout_engine_lock.release.remote())
         pbar.update(1)
 
 
@@ -337,7 +373,7 @@ def disconnect_rollout_engines_from_distributed(group_name, model_update_groups,
 def update_weights_from_distributed(
     group_name: str,
     group: dist.ProcessGroup,
-    weight_version: int,
+    weight_version: int | None,
     rollout_engines: Sequence[ActorHandle],
     converted_named_tensors: Sequence[tuple[str, torch.Tensor]],
     load_format: str | None = None,
@@ -360,7 +396,7 @@ def update_weights_from_distributed(
             dtypes=[param.dtype for _, param in converted_named_tensors],
             shapes=[param.shape for _, param in converted_named_tensors],
             group_name=group_name,
-            weight_version=str(weight_version),
+            weight_version=None if weight_version is None else str(weight_version),
             load_format=remote_load_format,
         )
         for engine in rollout_engines

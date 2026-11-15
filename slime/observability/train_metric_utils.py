@@ -451,6 +451,14 @@ def log_perf_data(
         if log_dict["perf/actor_train_time"] > 0:
             log_dict["perf/actor_train_tflops"] = 3 * total_fwd_flops / log_dict["perf/actor_train_time"]
             log_dict["perf/actor_train_tok_per_s"] = sum(timer_instance.seq_lens) / log_dict["perf/actor_train_time"]
+            # seq_lens holds prompt + response tokens of every sample of the rollout batch, each once
+            # (process_rollout_data stores the list before taking this rank's partition); no padding.
+            trainer_gpus = args.actor_num_nodes * args.actor_num_gpus_per_node
+            log_dict["perf/trainer_tokens"] = sum(timer_instance.seq_lens)
+            log_dict["perf/trainer_gpu_count"] = trainer_gpus
+            log_dict["perf/trainer_tokens_per_gpu_per_sec"] = (
+                sum(timer_instance.seq_lens) / log_dict["perf/actor_train_time"] / trainer_gpus
+            )
 
     if "perf/train_wait_time" in log_dict and "perf/train_time" in log_dict:
         total_time = log_dict["perf/train_wait_time"] + log_dict["perf/train_time"]

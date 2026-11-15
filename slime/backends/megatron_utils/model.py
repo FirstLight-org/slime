@@ -945,6 +945,8 @@ def train(
 
                     check_mtp_loss(mtp_losses.sum().item())
 
+        successful_updates = train_metric_utils.count_optimizer_update(getattr(model[0], "role", "actor"), grad_norm)
+
         # per train step log.
         if (
             mpu.get_data_parallel_rank(with_context_parallel=True) == 0
@@ -959,6 +961,7 @@ def train(
                 for key, val in loss_dict.items()
             }
             log_dict[f"train/{role_tag}grad_norm"] = grad_norm
+            log_dict[f"train/{role_tag}successful_updates"] = successful_updates
             if args.enable_mtp_training:
                 for _i in range(mtp_losses.shape[0]):
                     log_dict[f"train/{role_tag}mtp_{_i + 1}_loss"] = mtp_losses[_i].item()

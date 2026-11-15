@@ -425,7 +425,7 @@ class MegatronTrainRayActor(TrainRayActor):
             result = self.train_critic(rollout_id, rollout_data)
         else:
             self.train_actor(rollout_id, rollout_data, external_data=external_data)
-            result = None
+            result = {"successful_updates": train_metric_utils.successful_updates("actor")}
 
         if self.args.offload_train:
             del rollout_data

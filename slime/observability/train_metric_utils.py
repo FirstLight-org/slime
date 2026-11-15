@@ -1,4 +1,5 @@
 import logging
+import math
 from argparse import Namespace
 from copy import deepcopy
 
@@ -13,6 +14,24 @@ from slime.utils.flops_utils import calculate_fwd_flops
 from slime.utils.types import RolloutBatch
 
 logger = logging.getLogger(__name__)
+
+_successful_updates: dict[str, int] = {}
+
+
+def count_optimizer_update(role: str, grad_norm: float | None) -> int:
+    """Count one finished train step and return this process's successful optimizer updates for ``role``.
+
+    ``train_one_step`` skips ``optimizer.step()`` only for invalid gradients, and then returns a
+    non-finite ``grad_norm``; every other return has passed ``assert update_successful``.
+    """
+    skipped = isinstance(grad_norm, float) and not math.isfinite(grad_norm)
+    _successful_updates[role] = _successful_updates.get(role, 0) + (0 if skipped else 1)
+    return _successful_updates[role]
+
+
+def successful_updates(role: str = "actor") -> int:
+    """Successful optimizer updates this process has counted for ``role`` since it started."""
+    return _successful_updates.get(role, 0)
 
 
 def reduce_train_step_metrics(

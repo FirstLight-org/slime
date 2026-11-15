@@ -389,7 +389,7 @@ class RolloutManager:
             self.recovery.remember_converted(rollout_id, data, self.batch_builder.batch_id)
         return self.batch_builder.split_by_dp(data)
 
-    def eval(self, rollout_id):
+    def eval(self, rollout_id, successful_updates=None):
         if self.args.debug_train_only:
             # if debug train only, we don't generate evaluation data
             return
@@ -409,7 +409,10 @@ class RolloutManager:
             evaluation=True,
             args=self.args,
         )
-        log_eval_rollout_data(rollout_id, self.args, data, result.metrics)
+        metrics = result.metrics
+        if successful_updates is not None:
+            metrics = {**(metrics or {}), "eval/successful_updates": successful_updates}
+        log_eval_rollout_data(rollout_id, self.args, data, metrics)
 
     def save(self, rollout_id):
         # Keep admission frozen across source and builder snapshots. Source.save

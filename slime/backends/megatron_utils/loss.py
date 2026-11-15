@@ -9,6 +9,7 @@ from megatron.core import mpu
 from torch.utils.checkpoint import checkpoint
 
 from slime.data.tensor import TensorRef
+from slime.observability.train_metric_utils import TOKEN_STATS_SUFFIX
 from slime.utils.distributed_utils import distributed_masked_whiten
 from slime.utils.misc import load_function
 from slime.utils.ppo_utils import (
@@ -33,6 +34,7 @@ from slime.utils.types import RolloutBatch
 from .cp_utils import (
     all_gather_with_cp,
     get_logits_and_tokens_offset_with_cp,
+    get_masked_token_stats,
     get_sum_of_sample_mean,
     slice_log_prob_with_cp,
 )
@@ -1351,6 +1353,10 @@ def policy_loss_function(
         rollout_log_probs = torch.cat(batch["rollout_log_probs"], dim=0)
         log_probs_to_compare = log_probs if args.use_rollout_logprobs or use_score_centering else old_log_probs
         train_rollout_logprob_abs_diff = sum_of_sample_mean((log_probs_to_compare - rollout_log_probs).abs())
+        # The same difference per valid response token: reduced with min / max across the step, not summed.
+        abs_diff_token_stats = get_masked_token_stats(
+            (log_probs_to_compare - rollout_log_probs).abs(), total_lengths, response_lengths, batch["loss_masks"]
+        )
 
     reported_loss = {
         "loss": loss.clone().detach(),
@@ -1365,6 +1371,7 @@ def policy_loss_function(
 
     if train_rollout_logprob_abs_diff is not None:
         reported_loss["train_rollout_logprob_abs_diff"] = train_rollout_logprob_abs_diff.clone().detach()
+        reported_loss["rollout_train_logprobs_abs_diff" + TOKEN_STATS_SUFFIX] = abs_diff_token_stats
 
     if args.use_kl_loss:
         reported_loss["kl_loss"] = kl_loss.clone().detach()
@@ -1556,6 +1563,8 @@ def loss_function(
         loss, log = checkpoint(func, args, batch, logits, sum_of_sample_mean, use_reentrant=False)
     else:
         loss, log = func(args, batch, logits, sum_of_sample_mean)
+    # Token statistics travel beside "values": that tensor is summed over micro-batches and ranks.
+    token_stats = {key: log.pop(key) for key in [key for key in log if key.endswith(TOKEN_STATS_SUFFIX)]}
 
     # With allgather-CP, some CP ranks may have no loss-contributing tokens (e.g., all
     # padding). Without this, gradient doesn't flow through their attention path, so
@@ -1581,6 +1590,7 @@ def loss_function(
         (num_tokens if args.calculate_per_token_loss else torch.ones((), dtype=torch.int64, device=logits.device)),
         {
             "keys": list(log.keys()),
+            "token_stats": token_stats,
             # values[0] is the consumer's reporting denominator after
             # all-reduce. For per-token-loss it must equal step total tokens
             # (only known by summing per-mb num_tokens across mbs / DP). For

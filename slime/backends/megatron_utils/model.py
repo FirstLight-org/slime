@@ -738,6 +738,11 @@ def train_one_step(
             cp_size=mpu.get_context_parallel_world_size(),
             dp_with_cp_group=mpu.get_data_parallel_group(with_context_parallel=True),
         )
+        loss_reduced.update(
+            train_metric_utils.reduce_token_stats(
+                losses_reduced, dp_with_cp_group=mpu.get_data_parallel_group(with_context_parallel=True)
+            )
+        )
         return loss_reduced, grad_norm
     return {}, grad_norm
 

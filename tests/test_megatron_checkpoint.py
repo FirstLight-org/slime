@@ -58,7 +58,10 @@ def test_optimizer_step_returns_scalar_norm_and_skips_invalid_gradients(norm_typ
             get_context_parallel_world_size=lambda: 1,
             get_data_parallel_group=lambda **kwargs: None,
         ),
-        "train_metric_utils": types.SimpleNamespace(reduce_train_step_metrics=lambda *args, **kwargs: {"loss": 1.0}),
+        "train_metric_utils": types.SimpleNamespace(
+            reduce_train_step_metrics=lambda *args, **kwargs: {"loss": 1.0},
+            reduce_token_stats=lambda *args, **kwargs: {},
+        ),
     }
     isolated = ast.Module(
         body=[ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0), function],

@@ -10,6 +10,7 @@ import ray
 from slime.data.batch_builder import BatchBuilder
 from slime.data.transport import DiskPayloadRef, accept_raw_rollout, check_rollout_storage, load_rollout_samples
 from slime.observability import logging_utils
+from slime.observability.engine_counters import GenerationWindow
 from slime.observability.logging_utils import configure_logger, init_tracking
 from slime.observability.rollout_data_utils import (
     load_debug_rollout_data,
@@ -294,6 +295,19 @@ class RolloutManager:
         """All node-0 engines across all servers / models."""
         return [e for srv in self.servers.values() for e in srv.engines]
 
+    def _open_generation_window(self) -> GenerationWindow:
+        """Read the engines' generated-token counters; the window closes when its metrics are taken."""
+        try:
+            # The policy's engines; with no updatable model (evaluation only), every engine.
+            server = self._get_updatable_server()
+            engines = [engine for engine in (server.engines if server else self.rollout_engines) if engine is not None]
+            urls = [url for url in ray.get([engine.get_url.remote() for engine in engines]) if url]
+        except Exception:
+            # Without engine addresses the window is reported as invalid; generation is not affected.
+            logger.exception("Cannot list the rollout engines for the generated-token counters")
+            urls = []
+        return GenerationWindow(urls)
+
     def get_updatable_engines_and_lock(self):
         """Return engines eligible for weight updates.
 
@@ -396,7 +410,12 @@ class RolloutManager:
         set_current_rollout_id(rollout_id)
         self.health_monitoring_resume()
 
+        window = self._open_generation_window()
         result = call_rollout_fn(self.eval_generate_rollout, self.args, rollout_id, self.data_source, evaluation=True)
+        # The default evaluation returns {dataset: {"samples": [...], ...}}; a custom one may return anything.
+        datasets = [d for d in result.data.values() if isinstance(d, dict)] if isinstance(result.data, dict) else []
+        samples = [sample for dataset in datasets for sample in dataset.get("samples") or []]
+        engine_metrics = window.metrics("eval/", samples=samples)
         if self.serving is not None:
             # Evaluation shares the engines, so it needs the same cleanup before
             # subsequent training controls can use the local handle snapshot.
@@ -409,9 +428,9 @@ class RolloutManager:
             evaluation=True,
             args=self.args,
         )
-        metrics = result.metrics
+        metrics = {**(result.metrics or {}), **engine_metrics}
         if successful_updates is not None:
-            metrics = {**(metrics or {}), "eval/successful_updates": successful_updates}
+            metrics["eval/successful_updates"] = successful_updates
         log_eval_rollout_data(rollout_id, self.args, data, metrics)
 
     def save(self, rollout_id):
@@ -545,6 +564,7 @@ class RolloutManager:
                     str(version).isascii() and str(version).isdigit() for version in versions
                 )
                 self.weight_version = max(map(int, versions)) if valid else None
+            window = self._open_generation_window()
             data = call_rollout_fn(self.generate_rollout, self.args, rollout_id, self.data_source, evaluation=False)
             if self.args.rollout_data_transport == "straw":
                 samples = getattr(data, "samples", None)
@@ -569,6 +589,7 @@ class RolloutManager:
             # flatten the data if it is a list of lists
             while data and isinstance(data[0], list):
                 data = list(itertools.chain.from_iterable(data))
+            metrics = {**(metrics or {}), **window.metrics("perf/", samples=data)}
 
         return data, metrics
 

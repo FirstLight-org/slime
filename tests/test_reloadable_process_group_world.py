@@ -46,13 +46,17 @@ def _run_pp_group_reload_worker(rank: int, world_size: int, rendezvous_path: str
         dist.new_group(ranks=ranks, backend="gloo", timeout=timeout, group_desc=desc) for ranks, desc in group_specs
     ]
     pp_group = groups[4]
+    assert pp_group.group_name == pp_group.group.group_name
 
     for generation in range(2):
         rpg.destroy_process_groups()
         assert all(group.group is None for group in groups)
+        with pytest.raises(RuntimeError, match="inner PG is None"):
+            _ = pp_group.group_name
 
         rpg.reload_process_groups()
         assert all(group.group is not None for group in groups)
+        assert pp_group.group_name == pp_group.group.group_name
 
         # Keep this NUM_GPUS=0 regression independent of CUDA-specific memory
         # checks while still exercising a real collective on the reloaded PP group.

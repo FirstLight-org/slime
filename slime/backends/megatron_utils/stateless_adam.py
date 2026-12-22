@@ -80,6 +80,7 @@ class StatelessAdam(torch.optim.Optimizer):
             bias_correction = group.get("bias_correction", True)
             maximize = group.get("maximize", False)
             use_decoupled_grad = group.get("use_decoupled_grad", False)
+            param_update_in_fp32 = group.get("param_update_in_fp32", False)
 
             group["step"] = 1
 
@@ -91,7 +92,12 @@ class StatelessAdam(torch.optim.Optimizer):
                 denominator_scale = math.sqrt(1.0 - beta2)
 
             for param in group["params"]:
-                grad = getattr(param, "decoupled_grad", None) if use_decoupled_grad else param.grad
+                # HybridDeviceOptimizer writes .grad on master copies, but resident FP32
+                # shards retain Megatron's decoupled_grad, including None after zero_grad.
+                if use_decoupled_grad or (param_update_in_fp32 and hasattr(param, "decoupled_grad")):
+                    grad = getattr(param, "decoupled_grad", None)
+                else:
+                    grad = param.grad
                 if grad is None:
                     continue
                 if grad.is_sparse:

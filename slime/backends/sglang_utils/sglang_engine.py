@@ -14,7 +14,6 @@ from slime.backends.sglang_utils.external import get_server_info
 from slime.backends.sglang_utils.runtime import (
     launch_server_subprocess,
     prepare_server_environment,
-    run_custom_init,
     terminate_server_process,
 )
 from slime.backends.sglang_utils.server_control import register_worker, unregister_worker
@@ -233,8 +232,10 @@ class SGLangEngine(RayActor):
         logger.info(f"Launch HttpServerEngineAdapter at: {self.server_host}:{self.server_port}")
         executable = getattr(self.args, "sglang_python_executable", None)
         custom_init_path = getattr(self.args, "custom_sglang_init_path", None)
-        if executable:
-            self.process = launch_server_subprocess(executable, server_args_dict, custom_init_path)
+        # spawn does not inherit process-local registrations. Run the hook in the
+        # interpreter that constructs and resolves ServerArgs, even with the default Python.
+        if executable or custom_init_path:
+            self.process = launch_server_subprocess(executable or sys.executable, server_args_dict, custom_init_path)
             if self.node_rank == 0:
                 _wait_server_healthy(
                     base_url=f"http://{self.server_host}:{self.server_port}",
@@ -242,7 +243,6 @@ class SGLangEngine(RayActor):
                     is_process_alive=lambda: self.process.poll() is None,
                 )
         else:
-            run_custom_init(custom_init_path, server_args_dict)
             self.process = launch_server_process(ServerArgs(**server_args_dict))
         self._register_to_router(server_args_dict)
 

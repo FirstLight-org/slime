@@ -389,6 +389,14 @@ class ReloadableProcessGroup(torch.distributed.ProcessGroup):
     def name(self) -> str:
         return self.group.name()
 
+    @property
+    def group_name(self) -> str:
+        # ProcessGroup defines group_name, so direct reads bypass __getattr__.
+        inner = self.group
+        if inner is None:
+            raise RuntimeError("ReloadableProcessGroup: inner PG is None, call reload() first.")
+        return inner.group_name
+
     def shutdown(self) -> None:
         if self.group is not None:
             self.group.shutdown()

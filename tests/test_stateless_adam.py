@@ -5,6 +5,7 @@ import sys
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -119,6 +120,49 @@ def test_stateless_adam_does_not_persist_moment_tensors():
 
     assert optimizer.state == {}
     assert optimizer.state_dict()["state"] == {}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("ordinary", ["absent", "alias", "stale"])
+def test_hybrid_adam_uses_decoupled_grad_on_resident_fp32_shard(ordinary):
+    shard: Any = torch.tensor([1.0, -2.0])
+    shard.decoupled_grad = torch.tensor([1.0, 0.0])
+    if ordinary == "alias":
+        shard.grad = shard.decoupled_grad
+    elif ordinary == "stale":
+        shard.grad = torch.tensor([-1.0, 1.0])
+    # HybridDeviceOptimizer also passes master copies with only an ordinary gradient.
+    master = torch.tensor([1.0, -2.0])
+    master.grad = shard.decoupled_grad.clone()
+    optimizer = StatelessAdam([{"params": [shard, master], "param_update_in_fp32": True}], lr=0.1)
+    optimizer.step()
+    torch.testing.assert_close(shard, torch.tensor([0.9, -2.0]))
+    torch.testing.assert_close(master, shard)
+    assert optimizer.state_dict()["state"] == {}
+
+
+@pytest.mark.unit
+def test_hybrid_adam_distinguishes_zero_from_cleared_decoupled_grad():
+    shard: Any = torch.tensor([1.0])
+    shard.grad = torch.tensor([-1.0])
+    shard.decoupled_grad = torch.zeros_like(shard)
+    optimizer = StatelessAdam([{"params": [shard], "param_update_in_fp32": True}], lr=0.1, weight_decay=0.1)
+    optimizer.step()
+    torch.testing.assert_close(shard, torch.tensor([0.99]))
+    shard.decoupled_grad = None
+    optimizer.step()
+    torch.testing.assert_close(shard, torch.tensor([0.99]))
+
+
+@pytest.mark.unit
+def test_non_hybrid_adam_preserves_explicit_gradient_selection():
+    param: Any = torch.tensor([1.0])
+    param.grad = torch.tensor([1.0])
+    param.decoupled_grad = torch.tensor([-1.0])
+    StatelessAdam([param], lr=0.1).step()
+    torch.testing.assert_close(param, torch.tensor([0.9]))
+    StatelessAdam([param], lr=0.1, use_decoupled_grad=True).step()
+    torch.testing.assert_close(param, torch.tensor([1.0]))
 
 
 @pytest.fixture

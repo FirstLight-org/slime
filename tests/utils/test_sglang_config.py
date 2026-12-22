@@ -718,19 +718,11 @@ def test_isolated_server_launch_waits_for_node_zero_before_registering(monkeypat
     engine._register_to_router.assert_called_once_with(args)
 
 
-_custom_init_calls = []
-
-
-def _record_custom_init(server_args):
-    _custom_init_calls.append(dict(server_args))
-    server_args["seen_by_custom_init"] = True
-
-
 @pytest.mark.parametrize("executable", [None, "/serve-python.sh"])
-def test_custom_sglang_init_runs_where_server_args_are_constructed(monkeypatch, executable):
+def test_custom_sglang_init_runs_in_serving_process(monkeypatch, executable):
     from slime.backends.sglang_utils import sglang_engine
 
-    path = f"{__name__}._record_custom_init"
+    path = "custom_sglang_init.register"
     engine = sglang_engine.SGLangEngine(
         Namespace(sglang_python_executable=executable, custom_sglang_init_path=path), rank=0
     )
@@ -738,21 +730,15 @@ def test_custom_sglang_init_runs_where_server_args_are_constructed(monkeypatch, 
     engine.server_host = "127.0.0.1"
     engine.server_port = 15000
     engine._register_to_router = Mock()
-    launch_subprocess = Mock()
-    monkeypatch.setattr(sglang_engine, "launch_server_subprocess", launch_subprocess)
-    monkeypatch.setattr(sglang_engine, "launch_server_process", Mock())
+    launch = Mock()
+    monkeypatch.setattr(sglang_engine, "launch_server_subprocess", launch)
     monkeypatch.setattr(sglang_engine, "sglang_model_config_overrides", lambda path, overrides: overrides)
-    monkeypatch.setattr(sglang_engine, "ServerArgs", lambda **kwargs: kwargs)
-    _custom_init_calls.clear()
+    # A registration in the Ray actor would disappear when SGLang starts under spawn.
+    monkeypatch.setattr(sglang_engine, "ServerArgs", Mock(side_effect=AssertionError("unexpected actor-side init")))
     args = {"model_path": "/checkpoint"}
     engine._init_normal(args)
-    if executable:
-        # The serving process constructs ServerArgs, so it runs the function.
-        assert _custom_init_calls == []
-        launch_subprocess.assert_called_once_with(executable, args, path)
-    else:
-        assert _custom_init_calls == [{"model_path": "/checkpoint", "json_model_override_args": "{}"}]
-        assert sglang_engine.launch_server_process.call_args.args[0]["seen_by_custom_init"]
+    launch.assert_called_once_with(executable or sys.executable, args, path)
+    engine._register_to_router.assert_called_once_with(args)
 
 
 if __name__ == "__main__":

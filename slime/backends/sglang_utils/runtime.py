@@ -30,9 +30,17 @@ def prepare_server_environment(environ):
         environ["MC_MAX_PRC_PORT"] = "28000"
 
 
-def launch_server_subprocess(executable, server_args):
+def run_custom_init(path, server_args):
+    """Call the ``--custom-sglang-init-path`` function, if any, with the server arguments."""
+    if path:
+        from slime.utils.misc import load_function
+
+        load_function(path)(server_args)
+
+
+def launch_server_subprocess(executable, server_args, custom_init_path=None):
     # JSON keeps the child independent of the parent's imported Torch classes.
-    payload = json.dumps({"server_args": server_args, "parent_pid": os.getpid()})
+    payload = json.dumps({"server_args": server_args, "parent_pid": os.getpid(), "custom_init_path": custom_init_path})
     environ = os.environ.copy()
     prepare_server_environment(environ)
     process = subprocess.Popen(
@@ -99,6 +107,7 @@ def main():
 
     from slime.backends.sglang_utils.sglang_engine import _launch_server, _prepare_server_stdin, launch_server_process
 
+    run_custom_init(payload.get("custom_init_path"), payload["server_args"])
     server_args = ServerArgs(**payload["server_args"])
     server_args.host = server_args.host.strip("[]")
     if getattr(server_args, "encoder_only", False):

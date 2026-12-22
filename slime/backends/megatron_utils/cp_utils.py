@@ -139,6 +139,37 @@ def get_sum_of_sample_mean(
     return sum_of_sample_mean if not calculate_per_token_loss else sum_of_token
 
 
+def get_masked_token_stats(
+    x: torch.Tensor,
+    total_lengths: list[int],
+    response_lengths: list[int],
+    loss_masks: list[torch.Tensor],
+) -> torch.Tensor:
+    """``[count, sum, sum of squares, min, max]`` (float64) of ``x`` over the tokens whose loss mask is set.
+
+    ``x`` holds one value per response token of this rank, in the layout ``get_sum_of_sample_mean``
+    reduces: whole responses at CP 1, this rank's two chunks of every response otherwise. Each token
+    belongs to exactly one CP rank, so results combine across micro-batches and DP*CP ranks by adding
+    the first three entries and taking min / max of the last two. No token gives ``[0, 0, 0, inf, -inf]``.
+    """
+    if mpu.get_context_parallel_world_size() == 1:
+        masks = loss_masks
+    else:
+        masks = []
+        for total_length, response_length, loss_mask in zip(total_lengths, response_lengths, loss_masks, strict=True):
+            prompt_length = total_length - response_length
+            _, _, _, tokens_offset = get_logits_and_tokens_offset_with_cp(total_length, response_length)
+            masks += [loss_mask[start - prompt_length : end - prompt_length] for start, end in tokens_offset]
+    mask = torch.cat(list(masks)) if masks else x.new_zeros(0)
+    assert mask.numel() == x.numel(), f"{mask.numel()} mask entries for {x.numel()} values"
+    values = x.detach().to(torch.float64)[mask.to(x.device) != 0]
+    stats = values.new_tensor([0.0, 0.0, 0.0, float("inf"), float("-inf")])
+    if values.numel():
+        count = stats[0] + values.numel()
+        stats = torch.stack([count, values.sum(), values.square().sum(), values.min(), values.max()])
+    return stats
+
+
 def all_gather_with_cp(tensor: torch.Tensor, total_length: int, response_length: int) -> torch.Tensor:
     """
     Gather tensors across all ranks in the context parallel group.

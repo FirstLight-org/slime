@@ -137,6 +137,12 @@ def get_slime_extra_args_provider(add_custom_arguments=None):
                 help="Extra environment variables for training process, e.g. PyTorch memory management ones.",
             )
             parser.add_argument(
+                "--rollout-env-vars",
+                type=json.loads,
+                default="{}",
+                help="Extra environment variables for the SGLang engine processes that slime launches.",
+            )
+            parser.add_argument(
                 "--force-fp8-ue8m0-scale",
                 action="store_true",
                 default=False,
@@ -166,6 +172,16 @@ def get_slime_extra_args_provider(add_custom_arguments=None):
                     "'disk' writes a complete HF checkpoint under --update-weight-disk-dir "
                     "before engines reload it. Delta mode is 'disk' only: each host applies the "
                     "published deltas into its local checkpoint and reloads via update_weights_from_disk."
+                ),
+            )
+            parser.add_argument(
+                "--update-weight-use-session",
+                action="store_true",
+                default=False,
+                help=(
+                    "Wrap each weight sync of the nccl transport in SGLang's begin_weight_update / "
+                    "end_weight_update session and set the engines' weight version after the session "
+                    "has closed. Required by SGLang builds that refuse weight loads outside a session."
                 ),
             )
             parser.add_argument(
@@ -1157,6 +1173,12 @@ def get_slime_extra_args_provider(add_custom_arguments=None):
                 action="store_true",
                 default=False,
                 help="Whether to calculate the mismatch metrics.",
+            )
+            parser.add_argument(
+                "--force-recompute-log-probs",
+                action="store_true",
+                default=False,
+                help="Always run an independent actor log-probability forward before training.",
             )
             parser.add_argument(
                 "--reset-optimizer-states",

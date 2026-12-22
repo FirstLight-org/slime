@@ -51,6 +51,16 @@ def add_sglang_arguments(parser):
         help="Python executable or activation wrapper used to start SGLang server subprocesses. "
         "Must exist on every rollout node. Ray actors remain in the training environment.",
     )
+    parser.add_argument(
+        "--custom-sglang-init-path",
+        type=str,
+        default=None,
+        help=(
+            "Path to a function called in each process that starts an SGLang server, before its ServerArgs are "
+            "constructed, e.g. to register a custom model with SGLang. "
+            "Signature: `def custom_init(server_args: dict) -> None`."
+        ),
+    )
 
     old_add_argument = parser.add_argument
 

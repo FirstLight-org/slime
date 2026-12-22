@@ -1,4 +1,5 @@
 import logging
+import math
 from argparse import Namespace
 from copy import deepcopy
 
@@ -13,6 +14,27 @@ from slime.utils.flops_utils import calculate_fwd_flops
 from slime.utils.types import RolloutBatch
 
 logger = logging.getLogger(__name__)
+
+# A loss reports ``<name>`` + this suffix as ``[count, sum, sum of squares, min, max]`` over its valid tokens.
+TOKEN_STATS_SUFFIX = "_token_stats"
+
+_successful_updates: dict[str, int] = {}
+
+
+def count_optimizer_update(role: str, grad_norm: float | None) -> int:
+    """Count one finished train step and return this process's successful optimizer updates for ``role``.
+
+    ``train_one_step`` skips ``optimizer.step()`` only for invalid gradients, and then returns a
+    non-finite ``grad_norm``; every other return has passed ``assert update_successful``.
+    """
+    skipped = isinstance(grad_norm, float) and not math.isfinite(grad_norm)
+    _successful_updates[role] = _successful_updates.get(role, 0) + (0 if skipped else 1)
+    return _successful_updates[role]
+
+
+def successful_updates(role: str = "actor") -> int:
+    """Successful optimizer updates this process has counted for ``role`` since it started."""
+    return _successful_updates.get(role, 0)
 
 
 def reduce_train_step_metrics(
@@ -57,6 +79,39 @@ def reduce_train_step_metrics(
         num_samples_or_tokens = step_global_batch_size
         cp_factor = 1
     return {key: value * cp_factor / num_samples_or_tokens for key, value in zip(keys, values[1:], strict=False)}
+
+
+def reduce_token_stats(losses_reduced: list[dict], *, dp_with_cp_group) -> dict[str, float]:
+    """Merge a train step's per-token statistics over its micro-batches and DP*CP ranks.
+
+    Each micro-batch's log dict carries ``token_stats``: name + ``TOKEN_STATS_SUFFIX`` ->
+    ``[count, sum, sum of squares, min, max]`` in float64 (``cp_utils.get_masked_token_stats``).
+    Counts and sums add; min and max combine as such, so the result is the statistic over every
+    valid token of the step, not an average of per-micro-batch or per-rank values.
+
+    Returns ``<name>_count`` always, ``<name>_mean`` / ``_min`` / ``_max`` for a non-zero count and
+    ``<name>_std`` (sample standard deviation, correction 1) for a count above one. A count of zero
+    means the step compared no token; it is logged as an error and no statistic is made up for it.
+    """
+    reduced: dict[str, float] = {}
+    for key in losses_reduced[0].get("token_stats", {}):
+        stats = torch.stack([item["token_stats"][key] for item in losses_reduced])
+        sums = stats[:, :3].sum(dim=0)
+        extrema = torch.stack([stats[:, 4].max(), -stats[:, 3].min()])  # [max, -min]: one MAX reduction
+        dist.all_reduce(sums, group=dp_with_cp_group)
+        dist.all_reduce(extrema, op=dist.ReduceOp.MAX, group=dp_with_cp_group)
+        count, total, total_sq = sums.tolist()
+        name = key.removesuffix(TOKEN_STATS_SUFFIX)
+        reduced[f"{name}_count"] = count
+        if count == 0:
+            logger.error(f"{name}: no valid token in this train step, its statistics are missing")
+            continue
+        reduced[f"{name}_mean"] = total / count
+        reduced[f"{name}_max"] = extrema[0].item()
+        reduced[f"{name}_min"] = -extrema[1].item()
+        if count > 1:
+            reduced[f"{name}_std"] = math.sqrt(max(total_sq - total * total / count, 0.0) / (count - 1))
+    return reduced
 
 
 def rollout_log_metric_contribution(
@@ -177,6 +232,8 @@ def log_rollout_data(
             "micro_batch_indices",
             "source_names",
             "local_raw_reward",
+            "weight_versions",
+            "rollout_full_logprobs",
         }
         per_rollout_mean_keys = {
             "log_probs",
@@ -394,6 +451,14 @@ def log_perf_data(
         if log_dict["perf/actor_train_time"] > 0:
             log_dict["perf/actor_train_tflops"] = 3 * total_fwd_flops / log_dict["perf/actor_train_time"]
             log_dict["perf/actor_train_tok_per_s"] = sum(timer_instance.seq_lens) / log_dict["perf/actor_train_time"]
+            # seq_lens holds prompt + response tokens of every sample of the rollout batch, each once
+            # (process_rollout_data stores the list before taking this rank's partition); no padding.
+            trainer_gpus = args.actor_num_nodes * args.actor_num_gpus_per_node
+            log_dict["perf/trainer_tokens"] = sum(timer_instance.seq_lens)
+            log_dict["perf/trainer_gpu_count"] = trainer_gpus
+            log_dict["perf/trainer_tokens_per_gpu_per_sec"] = (
+                sum(timer_instance.seq_lens) / log_dict["perf/actor_train_time"] / trainer_gpus
+            )
 
     if "perf/train_wait_time" in log_dict and "perf/train_time" in log_dict:
         total_time = log_dict["perf/train_wait_time"] + log_dict["perf/train_time"]

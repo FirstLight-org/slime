@@ -79,6 +79,7 @@ def test_training_loss_keeps_metric_values_normalization_and_gradients(per_token
     }
     namespace = {
         "torch": torch,
+        "TOKEN_STATS_SUFFIX": "_token_stats",
         "mpu": SimpleNamespace(get_data_parallel_world_size=lambda **_: 2, get_context_parallel_world_size=lambda: 2),
         "get_sum_of_sample_mean": lambda *args: None,
         "policy_loss_function": lambda *args: (logits.square().mean(), metrics),

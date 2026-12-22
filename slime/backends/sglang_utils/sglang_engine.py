@@ -14,6 +14,7 @@ from slime.backends.sglang_utils.external import get_server_info
 from slime.backends.sglang_utils.runtime import (
     launch_server_subprocess,
     prepare_server_environment,
+    run_custom_init,
     terminate_server_process,
 )
 from slime.backends.sglang_utils.server_control import register_worker, unregister_worker
@@ -85,7 +86,18 @@ def _launch_server(server_args, parent_pid):
     # when the owner kills that actor before creating a replacement engine.
     kill_itself_when_parent_died()
     if os.getppid() == parent_pid:
-        launch_server(server_args)
+        try:
+            launch_server(server_args)
+        except Exception:
+            # multiprocessing joins live children before reporting the exception, so
+            # subprocesses that outlive a failed launch would hide it from the owner.
+            logger.exception("SGLang server launch failed")
+            for child in multiprocessing.active_children():
+                try:
+                    terminate_server_process(child)
+                except Exception:
+                    logger.exception("Failed to stop SGLang subprocess %s after launch failure", child.pid)
+            raise
 
 
 def _prepare_server_stdin():
@@ -220,8 +232,9 @@ class SGLangEngine(RayActor):
         )
         logger.info(f"Launch HttpServerEngineAdapter at: {self.server_host}:{self.server_port}")
         executable = getattr(self.args, "sglang_python_executable", None)
+        custom_init_path = getattr(self.args, "custom_sglang_init_path", None)
         if executable:
-            self.process = launch_server_subprocess(executable, server_args_dict)
+            self.process = launch_server_subprocess(executable, server_args_dict, custom_init_path)
             if self.node_rank == 0:
                 _wait_server_healthy(
                     base_url=f"http://{self.server_host}:{self.server_port}",
@@ -229,6 +242,7 @@ class SGLangEngine(RayActor):
                     is_process_alive=lambda: self.process.poll() is None,
                 )
         else:
+            run_custom_init(custom_init_path, server_args_dict)
             self.process = launch_server_process(ServerArgs(**server_args_dict))
         self._register_to_router(server_args_dict)
 
@@ -370,10 +384,30 @@ class SGLangEngine(RayActor):
     def get_weight_version(self):
         if self.node_rank != 0:
             return
-        url = f"http://{self.server_host}:{self.server_port}/get_weight_version"
-        response = requests.get(url, timeout=self.args.rollout_health_check_timeout)
+        base_url = f"http://{self.server_host}:{self.server_port}"
+        response = requests.get(f"{base_url}/get_weight_version", timeout=self.args.rollout_health_check_timeout)
+        if response.status_code == 404:
+            # SGLang without the slime patch reports the version in /model_info only.
+            response = requests.get(f"{base_url}/model_info", timeout=self.args.rollout_health_check_timeout)
         response.raise_for_status()
         return response.json()["weight_version"]
+
+    def begin_weight_update(self):
+        """Open a weight-update session for the tensor or distributed loads that follow."""
+        return self._make_request("begin_weight_update")
+
+    def end_weight_update(self):
+        """Close the weight-update session; the engine finalizes the loaded weights."""
+        return self._make_request("end_weight_update")
+
+    def update_weight_version(self, new_version: str):
+        """Set the served weight version without aborting requests."""
+        return self._make_request(
+            "update_weight_version", {"new_version": str(new_version), "abort_all_requests": False}
+        )
+
+    def get_weights_by_name(self, name: str, truncate_size: int = 100):
+        return self._make_request("get_weights_by_name", {"name": name, "truncate_size": truncate_size})
 
     def release_memory_occupation(self):
         self.flush_cache()

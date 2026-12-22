@@ -28,6 +28,7 @@ Below is a summary of all available customization interfaces and their purposes.
 | [`--custom-megatron-init-path`](#megatron-hooks) | Custom initialization after Megatron setup. |
 | [`--custom-megatron-before-log-prob-hook-path`](#megatron-hooks) | Custom logic before log probability computation. |
 | [`--custom-megatron-before-train-step-hook-path`](#megatron-hooks) | Custom logic before each training step. |
+| [`--custom-sglang-init-path`](#sglang-initialization---custom-sglang-init-path) | Custom initialization before each SGLang server starts. |
 
 ## Agentic workflows through customization interfaces
 
@@ -480,6 +481,17 @@ def custom_hook(args, rollout_id, step_id, model, optimizer, opt_param_scheduler
 ```
 
 **Purpose**: Custom logic before each training step.
+
+---
+
+### SGLang Initialization (`--custom-sglang-init-path`)
+
+**Signature**:
+```python
+def custom_init(server_args: dict) -> None
+```
+
+**Purpose**: Called in each process that starts an SGLang server, before its `ServerArgs` are constructed from `server_args`. Use it to register extensions that SGLang consults while resolving its arguments, such as a custom model. With `--sglang-python-executable`, the function runs in the serving environment and must be importable there. It is not called for external engines.
 
 ---
 

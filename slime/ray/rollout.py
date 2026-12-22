@@ -180,7 +180,6 @@ class RolloutManager:
 
     def attach_training(self, args, deployment):
         """Bind a driver to the same serving owner, including after manager death."""
-        from slime.data.queue_data_source import QueueDataSource
         from slime.ray.training_recovery import TrainingResume
 
         was_paused = self.pause_rollout_admission()
@@ -192,7 +191,7 @@ class RolloutManager:
         self.servers = deployment.servers
         if self.recovery is not None:
             self.recovery.reconcile_checkpoint()
-            if isinstance(self.data_source, QueueDataSource):
+            if self._is_queue_source():
                 # A queue commit can succeed while its RPC fails. Reconcile on
                 # live-manager retries too, before training can consume and GC
                 # a conversion missing from the checkpoint replay window.
@@ -242,11 +241,18 @@ class RolloutManager:
             self._recovery_admission_was_paused = was_paused
         logger.warning("Training stopped; preserving serving and available replay batches for manual restart")
 
-    def _source_state(self):
-        """Snapshot the cursor, leaving live queue tasks with their controller."""
+    def _is_queue_source(self):
+        from slime.data.transport import use_straw
+
+        if not use_straw(self.args):
+            return False
         from slime.data.queue_data_source import QueueDataSource
 
-        if isinstance(self.data_source, QueueDataSource):
+        return isinstance(self.data_source, QueueDataSource)
+
+    def _source_state(self):
+        """Snapshot the cursor, leaving live queue tasks with their controller."""
+        if self._is_queue_source():
             return self.data_source.manager_state()
         if state_dict := getattr(self.data_source, "state_dict", None):
             return state_dict()
